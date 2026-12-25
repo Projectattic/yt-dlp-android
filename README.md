@@ -18,11 +18,14 @@ Every push to `main` builds new APKs via GitHub Actions (`.github/workflows/buil
 
 - **Share to download:** in the YouTube app, tap Share › *yt-dlp Direct* and the download starts. You can also paste links; copied YouTube links are filled in automatically.
 - **Live progress** in the app and in a notification. Downloads continue in the background, and you can queue several links, playlists or channels.
+- **Several at once:** paste a batch of links (e.g. copied browser tabs). They download in parallel, 3 at a time by default, which you can change in Settings.
 - **Video:** best quality up to 4K, saved as MP4 or MKV. **Audio:** M4A, MP3, Opus or FLAC.
 - **Tags:** the file is named after the video. The title tag is the video name, the artist and album artist are the channel, and the thumbnail is embedded as cover art, cropped square for audio. Chapters are embedded too.
 - **Saved to** `Music/yt-dlp` (audio) and `Movies/yt-dlp` (video). VLC and other players pick them up automatically.
-- **Library** with thumbnails, search and filters. Tap to play in VLC. Long-press to share, open on YouTube or delete.
-- **Options:** subtitles, SponsorBlock, speed limit, extra yt-dlp arguments, and daily automatic yt-dlp updates.
+- **Library** with thumbnails, search and filters. Tap to play in VLC. The ⋮ menu shares, opens on YouTube, moves or deletes.
+- **Groups:** long-press a video and drag it onto a group to move it there, or onto another video to start a new group. **Select** moves or deletes many at once. Groups are real sub-folders (`Movies/yt-dlp/<group>`, `Music/yt-dlp/<group>`), so VLC sees them too.
+- **SponsorBlock:** sponsor segments are cut out by default. You can add intros, self-promotion and other segment types, or turn it off, in Settings.
+- **Options:** subtitles, speed limit, Force IPv4 (helps on some slow mobile networks), extra yt-dlp arguments, and daily automatic yt-dlp updates.
 
 ## Build it yourself
 
