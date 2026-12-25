@@ -9,7 +9,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -123,14 +128,15 @@ fun SettingsScreen() {
         // SponsorBlock
         item {
             SectionHeader("SponsorBlock")
-            SwitchRow("Cut sponsor segments", s.sponsorBlock) { v -> set { it.copy(sponsorBlock = v) } }
+            SwitchRow("Cut out marked segments", s.sponsorBlock) { v -> set { it.copy(sponsorBlock = v) } }
             if (s.sponsorBlock) {
                 SPONSOR_CATEGORIES.forEach { cat ->
-                    SwitchRow(cat.label, cat.id in s.sponsorCategories) { on ->
+                    SwitchRow(cat.label, cat.id in s.sponsorCategories, detail = cat.detail) { on ->
                         set { it.copy(sponsorCategories = if (on) it.sponsorCategories + cat.id else it.sponsorCategories - cat.id) }
                     }
                 }
             }
+            SettingFooter("Skips parts of YouTube videos that other viewers have marked, using the SponsorBlock database, and removes them from the downloaded file. New or less popular videos often have no segments yet and download uncut.")
         }
 
         // Saving & behaviour
@@ -150,6 +156,29 @@ fun SettingsScreen() {
             SwitchRow("Auto-fill copied YouTube links", s.autoPaste) { v -> set { it.copy(autoPaste = v) } }
             SwitchRow("Allow playlists and channels", s.allowPlaylists) { v -> set { it.copy(allowPlaylists = v) } }
             SettingFooter("In the YouTube app: Share › yt-dlp Direct. Playlist links add every video to the queue.")
+        }
+
+        // Downloads
+        item {
+            SectionHeader("Downloads")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Simultaneous downloads", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                OutlinedIconButton(
+                    onClick = { set { it.copy(maxConcurrent = (it.maxConcurrent - 1).coerceAtLeast(1)) } },
+                    enabled = s.maxConcurrent > 1,
+                ) { Icon(Icons.Filled.Remove, "Fewer") }
+                Text("${s.maxConcurrent}", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
+                OutlinedIconButton(
+                    onClick = {
+                        set { it.copy(maxConcurrent = (it.maxConcurrent + 1).coerceAtMost(6)) }
+                        DownloadManager.processQueue() // start waiting downloads straight away
+                    },
+                    enabled = s.maxConcurrent < 6,
+                ) { Icon(Icons.Filled.Add, "More") }
+            }
+            SwitchRow("Force IPv4", s.forceIPv4) { v -> set { it.copy(forceIPv4 = v) } }
+            SettingFooter("Three or four simultaneous downloads is usually the sweet spot; more can trigger YouTube's rate limits. Force IPv4 can help if downloads are slow on mobile data.")
         }
 
         // Advanced

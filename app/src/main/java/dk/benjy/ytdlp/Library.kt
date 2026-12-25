@@ -26,7 +26,18 @@ data class StoredInfo(
     val description: String?,
     val thumbnailFile: String?,
     val downloadedAt: Long,
+    /** How much SponsorBlock cut out; null when nothing was. */
+    val sponsorSecondsRemoved: Double? = null,
 )
+
+/** "1:42" or "1:02:03". */
+fun formatDuration(totalSeconds: Double): String {
+    val seconds = totalSeconds.toLong()
+    val h = seconds / 3600
+    val m = (seconds % 3600) / 60
+    val s = seconds % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
 
 data class MediaItem(
     val uri: Uri,
@@ -44,12 +55,8 @@ data class MediaItem(
     val extension: String get() = displayName.substringAfterLast('.', "").uppercase()
     val durationText: String?
         get() {
-            val seconds = info?.duration?.toLong() ?: durationMs?.div(1000) ?: return null
-            if (seconds <= 0) return null
-            val h = seconds / 3600
-            val m = (seconds % 3600) / 60
-            val s = seconds % 60
-            return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+            val seconds = info?.duration ?: durationMs?.div(1000.0) ?: return null
+            return if (seconds < 1) null else formatDuration(seconds)
         }
 }
 
@@ -202,6 +209,7 @@ object Library {
                     description = o.optString("description").ifEmpty { null },
                     thumbnailFile = o.optString("thumbnailFile").ifEmpty { null },
                     downloadedAt = o.optLong("downloadedAt"),
+                    sponsorSecondsRemoved = if (o.has("sponsorSecondsRemoved")) o.optDouble("sponsorSecondsRemoved") else null,
                 )
             }
         }
@@ -221,6 +229,7 @@ object Library {
                     put("description", v.description ?: "")
                     put("thumbnailFile", v.thumbnailFile ?: "")
                     put("downloadedAt", v.downloadedAt)
+                    v.sponsorSecondsRemoved?.let { put("sponsorSecondsRemoved", it) }
                 })
             }
         }

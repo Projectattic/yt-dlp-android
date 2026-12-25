@@ -43,14 +43,15 @@ data class DownloadJob(
     val displayTitle get() = title ?: link
 }
 
-/** The download queue. Jobs run one at a time on a background thread while
- *  [DownloadService] keeps the app alive and shows a notification. */
+/** The download queue. Up to [AppSettings.maxConcurrent] jobs run at once on background
+ *  threads while [DownloadService] keeps the app alive and shows a notification. */
 object DownloadManager {
     private lateinit var app: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _jobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val jobs: StateFlow<List<DownloadJob>> = _jobs.asStateFlow()
-    @Volatile private var processing = false
+    private var runningCount = 0
+    private var waitingForEngine = false
     private val cancelled = mutableSetOf<String>()
 
     fun init(context: Context) {
@@ -58,12 +59,15 @@ object DownloadManager {
     }
 
     fun enqueue(links: List<String>, mode: Mode? = null) {
-        if (links.isEmpty()) return
         val s = SettingsStore.current
-        val newJobs = links.map { DownloadJob(link = it, mode = mode ?: s.mode, quality = s.videoQuality) }
+        // Skip links that are already waiting or downloading, and repeats within the batch.
+        val pending = _jobs.value.filter { it.isActive }.map { it.link }.toSet()
+        val fresh = links.distinct().filter { it !in pending }
+        if (fresh.isEmpty()) return
+        val newJobs = fresh.map { DownloadJob(link = it, mode = mode ?: s.mode, quality = s.videoQuality) }
         _jobs.update { it + newJobs }
         ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
-        startProcessing()
+        processQueue()
     }
 
     fun cancel(id: String) {
@@ -83,7 +87,7 @@ object DownloadManager {
         val job = _jobs.value.firstOrNull { it.id == id } ?: return
         _jobs.update { list -> list.filterNot { it.id == id } + DownloadJob(link = job.link, mode = job.mode, quality = job.quality) }
         ContextCompat.startForegroundService(app, Intent(app, DownloadService::class.java))
-        startProcessing()
+        processQueue()
     }
 
     fun remove(id: String) = _jobs.update { list -> list.filterNot { it.id == id && !it.isActive } }
@@ -92,31 +96,49 @@ object DownloadManager {
     private fun edit(id: String, transform: (DownloadJob) -> DownloadJob) =
         _jobs.update { list -> list.map { if (it.id == id) transform(it) else it } }
 
+    /** Starts queued downloads until the configured number are running. Called whenever a
+     *  download is added or ends, and when the limit changes. */
     @Synchronized
-    private fun startProcessing() {
-        if (processing) return
-        processing = true
-        scope.launch {
-            try {
-                // Wait for Python/yt-dlp to be ready (first launch unpacks it).
-                while (Engine.state.value !is Engine.State.Ready) {
-                    if (Engine.state.value is Engine.State.Failed) {
-                        _jobs.value.filter { it.state == JobState.QUEUED }.forEach { job ->
-                            edit(job.id) { it.copy(state = JobState.FAILED, phase = "Failed", error = "yt-dlp couldn't start.") }
-                        }
-                        return@launch
-                    }
-                    kotlinx.coroutines.delay(300)
-                }
-                while (true) {
-                    val next = _jobs.value.firstOrNull { it.state == JobState.QUEUED } ?: break
+    fun processQueue() {
+        if (Engine.state.value !is Engine.State.Ready) {
+            waitForEngine()
+            return
+        }
+        val limit = SettingsStore.current.maxConcurrent.coerceIn(1, 6)
+        while (runningCount < limit) {
+            val next = _jobs.value.firstOrNull { it.state == JobState.QUEUED } ?: break
+            // Claim it now so it isn't started twice.
+            edit(next.id) { it.copy(state = JobState.RUNNING, phase = "Getting video info…", fraction = null) }
+            runningCount++
+            scope.launch {
+                try {
                     run(next)
+                } finally {
+                    synchronized(this@DownloadManager) { runningCount-- }
+                    processQueue()
                 }
-            } finally {
-                processing = false
-                // Something may have been queued just as we finished.
-                if (_jobs.value.any { it.state == JobState.QUEUED }) startProcessing()
             }
+        }
+    }
+
+    /** Python/yt-dlp unpacks on first launch; start the queue once it's ready. */
+    @Synchronized
+    private fun waitForEngine() {
+        if (waitingForEngine) return
+        waitingForEngine = true
+        scope.launch {
+            while (Engine.state.value !is Engine.State.Ready) {
+                if (Engine.state.value is Engine.State.Failed) {
+                    _jobs.value.filter { it.state == JobState.QUEUED }.forEach { job ->
+                        edit(job.id) { it.copy(state = JobState.FAILED, phase = "Failed", error = "yt-dlp couldn't start.") }
+                    }
+                    synchronized(this@DownloadManager) { waitingForEngine = false }
+                    return@launch
+                }
+                kotlinx.coroutines.delay(300)
+            }
+            synchronized(this@DownloadManager) { waitingForEngine = false }
+            processQueue()
         }
     }
 
@@ -124,13 +146,14 @@ object DownloadManager {
 
     private suspend fun run(job: DownloadJob) {
         val id = job.id
-        edit(id) { it.copy(state = JobState.RUNNING, phase = "Getting video info…", fraction = null) }
+        if (isCancelled(id)) return markCancelled(id) // cancelled just as it was claimed
+        val settings = SettingsStore.current
         val workDir = File(app.cacheDir, "job-$id").apply { mkdirs() }
         val cacheDir = File(app.cacheDir, "yt-dlp-cache").apply { mkdirs() }
         val log = ArrayDeque<String>()
         try {
             // 1. Info: title, channel, thumbnail, and whether it's a playlist.
-            val infoReq = YoutubeDLRequest(job.link).addCommands(CommandBuilder.infoArgs(cacheDir))
+            val infoReq = YoutubeDLRequest(job.link).addCommands(CommandBuilder.infoArgs(settings, cacheDir))
             val infoOut = YoutubeDL.execute(infoReq, id, null).out
             val info = JSONObject(infoOut.trim().lines().last { it.startsWith("{") })
             if (isCancelled(id)) return markCancelled(id)
@@ -149,7 +172,8 @@ object DownloadManager {
 
             // 2. Download with live progress.
             val resultFile = File(workDir, "result.txt")
-            val args = CommandBuilder.downloadArgs(SettingsStore.current, job.mode, job.quality, workDir, resultFile, cacheDir)
+            val durationFile = File(workDir, "duration.txt")
+            val args = CommandBuilder.downloadArgs(settings, job.mode, job.quality, workDir, resultFile, durationFile, cacheDir)
             val req = YoutubeDLRequest(job.link).addCommands(args)
             val progress = ProgressParser(expectedParts = if (job.mode == Mode.VIDEO) 2 else 1)
             YoutubeDL.execute(req, id) { _, _, line ->
@@ -171,21 +195,29 @@ object DownloadManager {
                     ?.maxByOrNull { it.length() }
                 ?: throw IllegalStateException("yt-dlp finished, but no file was produced.")
             val cover = File(workDir, "cover.jpg").takeIf { it.exists() }
+            // SponsorBlock: yt-dlp reports the length after cutting.
+            val fullDuration = info.optDouble("duration").takeIf { !it.isNaN() && it > 0 }
+            val finalDuration = durationFile.takeIf { it.exists() }?.readLines()?.lastOrNull { it.isNotBlank() }
+                ?.trim()?.toDoubleOrNull()
+            val cutSeconds = if (fullDuration != null && finalDuration != null && fullDuration - finalDuration >= 1)
+                fullDuration - finalDuration else null
             val stored = StoredInfo(
                 videoId = info.optString("id").ifEmpty { null },
                 title = title ?: output.nameWithoutExtension,
                 channel = channel,
-                duration = info.optDouble("duration").takeIf { !it.isNaN() },
+                duration = if (cutSeconds != null) finalDuration else fullDuration,
                 uploadDate = info.optString("upload_date").ifEmpty { null },
                 webpageUrl = info.optString("webpage_url").ifEmpty { job.link },
                 description = info.optString("description").ifEmpty { null },
                 thumbnailFile = null,
                 downloadedAt = System.currentTimeMillis(),
+                sponsorSecondsRemoved = cutSeconds,
             )
             val uri = Library.save(output, job.mode, stored, cover)
             val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(output.extension.lowercase())
             edit(id) {
-                it.copy(state = JobState.FINISHED, phase = "Downloaded", fraction = 1f, detail = null,
+                it.copy(state = JobState.FINISHED, fraction = 1f, detail = null,
+                    phase = cutSeconds?.let { s -> "Downloaded · cut ${formatDuration(s)} (SponsorBlock)" } ?: "Downloaded",
                     resultUri = uri, resultMime = mime, log = synchronized(log) { log.toList() })
             }
         } catch (e: YoutubeDL.CanceledException) {

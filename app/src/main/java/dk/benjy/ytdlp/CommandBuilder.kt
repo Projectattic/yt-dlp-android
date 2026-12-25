@@ -6,13 +6,16 @@ import java.io.File
  *  process (no shell), so nothing needs quoting. */
 object CommandBuilder {
 
-    fun infoArgs(cacheDir: File): List<String> = listOf(
+    fun infoArgs(s: AppSettings, cacheDir: File): List<String> = listOf(
         "--dump-single-json",
         "--flat-playlist",
         "--no-playlist", // a watch?v=…&list=… link means just that video
         "--no-warnings",
         "--cache-dir", cacheDir.absolutePath,
-    )
+    ) + network(s)
+
+    /** Options shared by every yt-dlp call that talks to YouTube. */
+    private fun network(s: AppSettings): List<String> = if (s.forceIPv4) listOf("-4") else emptyList()
 
     fun downloadArgs(
         s: AppSettings,
@@ -20,6 +23,7 @@ object CommandBuilder {
         quality: VideoQuality,
         workDir: File,
         resultFile: File,
+        durationFile: File,
         cacheDir: File,
     ): List<String> {
         val a = mutableListOf<String>()
@@ -29,6 +33,9 @@ object CommandBuilder {
         a += listOf("--cache-dir", cacheDir.absolutePath)
         // Final path after all post-processing (doesn't imply --simulate, unlike --print).
         a += listOf("--print-to-file", "after_move:filepath", resultFile.absolutePath)
+        // Length after SponsorBlock cuts, to show how much was removed.
+        a += listOf("--print-to-file", "after_move:%(duration)s", durationFile.absolutePath)
+        a += network(s)
 
         when (mode) {
             Mode.VIDEO -> {
@@ -102,6 +109,16 @@ object CommandBuilder {
         return out
     }
 
+    /** Every web link in a piece of text (e.g. a batch of browser tabs), in order, without duplicates. */
     fun links(text: String): List<String> =
-        text.split(Regex("[\\s,]+")).map { it.trim() }.filter { it.startsWith("http", ignoreCase = true) }
+        Regex("""https?://[^\s<>"'\]\[]+""", RegexOption.IGNORE_CASE).findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ':', ')', '!', '?') }
+            .filter { it.length > 10 }
+            .distinct()
+            .toList()
+
+    fun isYouTube(link: String): Boolean {
+        val host = runCatching { java.net.URI(link).host }.getOrNull()?.lowercase() ?: return false
+        return host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+    }
 }

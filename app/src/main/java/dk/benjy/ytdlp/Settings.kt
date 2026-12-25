@@ -38,17 +38,18 @@ enum class AudioQuality(val label: String, val arg: String) {
     K128("128 kbps", "128K"),
 }
 
-data class SponsorCategory(val id: String, val label: String)
+data class SponsorCategory(val id: String, val label: String, val detail: String)
 
 val SPONSOR_CATEGORIES = listOf(
-    SponsorCategory("sponsor", "Sponsors"),
-    SponsorCategory("selfpromo", "Self-promotion"),
-    SponsorCategory("interaction", "Like/subscribe reminders"),
-    SponsorCategory("intro", "Intros"),
-    SponsorCategory("outro", "Outros & end cards"),
-    SponsorCategory("preview", "Previews & recaps"),
-    SponsorCategory("music_offtopic", "Non-music sections"),
-    SponsorCategory("filler", "Filler tangents"),
+    SponsorCategory("sponsor", "Sponsors", "Paid promotions and ad reads."),
+    SponsorCategory("selfpromo", "Self-promotion", "Merch, Patreon, the creator's other channels."),
+    SponsorCategory("interaction", "Like & subscribe reminders", "“Don't forget to like and subscribe.”"),
+    SponsorCategory("intro", "Intros", "Intro animations and pauses with no content."),
+    SponsorCategory("outro", "Endcards & credits", "End screens and credits."),
+    SponsorCategory("preview", "Previews & recaps", "“Coming up…” clips and recaps of earlier episodes."),
+    SponsorCategory("hook", "Hooks & greetings", "Teasers and greetings at the start."),
+    SponsorCategory("filler", "Filler & tangents", "Jokes and tangents not needed for the main content."),
+    SponsorCategory("music_offtopic", "Non-music parts of music videos", "Talking or skits in music videos."),
 )
 
 data class AppSettings(
@@ -67,8 +68,8 @@ data class AppSettings(
     val subtitles: Boolean = false,
     val autoSubtitles: Boolean = false,
     val subtitleLangs: String = "en.*",
-    val sponsorBlock: Boolean = false,
-    val sponsorCategories: Set<String> = setOf("sponsor", "selfpromo", "interaction"),
+    val sponsorBlock: Boolean = true,
+    val sponsorCategories: Set<String> = setOf("sponsor"),
     val allowPlaylists: Boolean = true,
     val startOnShare: Boolean = true,
     val autoPaste: Boolean = true,
@@ -77,6 +78,10 @@ data class AppSettings(
     val rateLimit: String = "",
     val extraArgs: String = "",
     val autoUpdate: Boolean = true,
+    /** Some mobile networks are much slower to YouTube over IPv6 (yt-dlp's -4). */
+    val forceIPv4: Boolean = false,
+    /** How many downloads run at the same time. */
+    val maxConcurrent: Int = 3,
 )
 
 /** App settings, persisted as JSON in SharedPreferences and exposed as a StateFlow. */
@@ -126,6 +131,9 @@ object SettingsStore {
         put("rateLimit", s.rateLimit)
         put("extraArgs", s.extraArgs)
         put("autoUpdate", s.autoUpdate)
+        put("forceIPv4", s.forceIPv4)
+        put("maxConcurrent", s.maxConcurrent)
+        put("sponsorDefaultsV2", true)
     }
 
     /** Lenient: anything missing or unknown keeps its default. */
@@ -135,9 +143,16 @@ object SettingsStore {
         fun s(key: String, def: String) = if (j.has(key)) j.optString(key, def) else def
         fun <E : Enum<E>> e(key: String, def: E, values: Array<E>): E =
             values.firstOrNull { it.name == j.optString(key) } ?: def
-        val cats = j.optJSONArray("sponsorCategories")?.let { arr ->
+        var cats = j.optJSONArray("sponsorCategories")?.let { arr ->
             (0 until arr.length()).map { arr.getString(it) }.toSet()
         } ?: d.sponsorCategories
+        var sponsorBlock = b("sponsorBlock", d.sponsorBlock)
+        // Once: SponsorBlock became on-by-default (sponsors only). Settings saved before that
+        // stored it as off without anyone choosing that, so switch it on.
+        if (!j.has("sponsorDefaultsV2") && !sponsorBlock) {
+            sponsorBlock = true
+            cats = d.sponsorCategories
+        }
         return AppSettings(
             mode = e("mode", d.mode, Mode.entries.toTypedArray()),
             videoQuality = e("videoQuality", d.videoQuality, VideoQuality.entries.toTypedArray()),
@@ -154,7 +169,7 @@ object SettingsStore {
             subtitles = b("subtitles", d.subtitles),
             autoSubtitles = b("autoSubtitles", d.autoSubtitles),
             subtitleLangs = s("subtitleLangs", d.subtitleLangs),
-            sponsorBlock = b("sponsorBlock", d.sponsorBlock),
+            sponsorBlock = sponsorBlock,
             sponsorCategories = cats,
             allowPlaylists = b("allowPlaylists", d.allowPlaylists),
             startOnShare = b("startOnShare", d.startOnShare),
@@ -164,6 +179,9 @@ object SettingsStore {
             rateLimit = s("rateLimit", d.rateLimit),
             extraArgs = s("extraArgs", d.extraArgs),
             autoUpdate = b("autoUpdate", d.autoUpdate),
+            forceIPv4 = b("forceIPv4", d.forceIPv4),
+            maxConcurrent = (if (j.has("maxConcurrent")) j.optInt("maxConcurrent", d.maxConcurrent) else d.maxConcurrent)
+                .coerceIn(1, 6),
         )
     }
 }

@@ -82,8 +82,8 @@ fun DownloadScreen(sharedLink: MutableState<String?>, onShowLibrary: () -> Unit)
         sharedLink.value = null
     }
 
-    // Auto-fill a copied YouTube link when the app comes to the front.
-    // (Android only lets apps read the clipboard while they have focus.)
+    // Auto-fill copied YouTube links (one, or a whole batch of tabs) when the app comes
+    // to the front. (Android only lets apps read the clipboard while they have focus.)
     val focused = LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused) {
         if (!focused || !settings.autoPaste) return@LaunchedEffect
@@ -91,11 +91,10 @@ fun DownloadScreen(sharedLink: MutableState<String?>, onShowLibrary: () -> Unit)
         val hash = clip.hashCode()
         if (hash == lastClip) return@LaunchedEffect
         lastClip = hash
-        val lower = clip.lowercase()
-        if ((lower.contains("youtube.com/") || lower.contains("youtu.be/")) &&
-            jobs.none { it.link == clip } && linkText.isBlank()
-        ) {
-            linkText = clip
+        val known = jobs.map { it.link }.toSet()
+        val fresh = CommandBuilder.links(clip).filter { CommandBuilder.isYouTube(it) && it !in known }
+        if (fresh.isNotEmpty() && linkText.isBlank()) {
+            linkText = fresh.joinToString("\n")
         }
     }
 
@@ -112,13 +111,21 @@ fun DownloadScreen(sharedLink: MutableState<String?>, onShowLibrary: () -> Unit)
                 value = linkText,
                 onValueChange = { linkText = it },
                 label = { Text("YouTube link(s)") },
-                placeholder = { Text("Paste or share a link") },
+                placeholder = { Text("Paste or share links, one or many") },
                 singleLine = false,
-                maxLines = 4,
+                maxLines = 6,
+                supportingText = if (links.size > 1) {
+                    { Text("${links.size} links") }
+                } else null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 trailingIcon = {
                     if (linkText.isEmpty()) {
-                        IconButton(onClick = { clipboardText(context)?.let { linkText = it } }) {
+                        IconButton(onClick = {
+                            clipboardText(context)?.let { clip ->
+                                val found = CommandBuilder.links(clip)
+                                linkText = if (found.isEmpty()) clip else found.joinToString("\n")
+                            }
+                        }) {
                             Icon(Icons.Filled.ContentPaste, "Paste")
                         }
                     } else {
@@ -169,7 +176,7 @@ fun DownloadScreen(sharedLink: MutableState<String?>, onShowLibrary: () -> Unit)
             ) {
                 Icon(Icons.Filled.Download, null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (links.size > 1) "Download ${links.size} links" else "Download",
+                Text(if (links.size > 1) "Download ${links.size} videos" else "Download",
                     style = MaterialTheme.typography.titleMedium)
             }
             val folder = settings.folderName.ifBlank { "yt-dlp" }
@@ -183,7 +190,9 @@ fun DownloadScreen(sharedLink: MutableState<String?>, onShowLibrary: () -> Unit)
         val done = jobs.filter { !it.isActive }.reversed()
 
         if (active.isNotEmpty()) {
-            item { SectionHeader("Downloading") }
+            val running = active.count { it.state == JobState.RUNNING }
+            val waiting = active.size - running
+            item { SectionHeader(if (waiting > 0) "Downloading $running · $waiting waiting" else "Downloading") }
             items(active, key = { it.id }) { JobCard(it, onShowLibrary) }
         }
         if (done.isNotEmpty()) {

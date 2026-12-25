@@ -64,13 +64,24 @@ class DownloadService : Service() {
                         stopSelf()
                         return@collectLatest
                     }
-                    val running = active.firstOrNull { it.state == JobState.RUNNING }
+                    val running = active.filter { it.state == JobState.RUNNING }
                     val queued = active.count { it.state == JobState.QUEUED }
-                    val title = running?.displayTitle ?: "Waiting to start…"
-                    val text = listOfNotNull(running?.phase, running?.detail,
-                        if (queued > 0) "$queued more queued" else null).joinToString(" · ")
+                    val first = running.firstOrNull()
+                    val title = when {
+                        running.size > 1 -> "Downloading ${running.size} videos"
+                        first != null -> first.displayTitle
+                        else -> "Waiting to start…"
+                    }
+                    val text = listOfNotNull(
+                        if (running.size == 1) first?.phase else null,
+                        if (running.size == 1) first?.detail else null,
+                        if (queued > 0) "$queued waiting" else null,
+                    ).joinToString(" · ")
+                    // With several running, show their average progress.
+                    val fractions = running.mapNotNull { it.fraction }
+                    val fraction = if (fractions.isEmpty()) null else fractions.sum() / running.size
                     getSystemService(NotificationManager::class.java)
-                        .notify(ONGOING_ID, build(title, text, running?.fraction))
+                        .notify(ONGOING_ID, build(title, text, fraction))
                 }
             }
         }
